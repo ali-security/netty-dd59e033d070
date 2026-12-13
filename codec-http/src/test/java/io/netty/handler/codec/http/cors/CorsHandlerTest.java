@@ -48,6 +48,8 @@ import static io.netty.handler.codec.http.cors.CorsConfigBuilder.*;
 import static org.hamcrest.CoreMatchers.*;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.core.IsEqual.equalTo;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class CorsHandlerTest {
 
@@ -508,6 +510,52 @@ public class CorsHandlerTest {
 
         assertThat(response.headers().get(ACCESS_CONTROL_ALLOW_PRIVATE_NETWORK), equalTo("false"));
         assertThat(ReferenceCountUtil.release(response), is(true));
+    }
+
+    @Test
+    public void shortCircuitWithNullOriginNotAllowedShouldBeForbidden() {
+        final CorsConfig config = forOrigin("http://localhost:8080").shortCircuit().build();
+        final HttpResponse response = simpleRequest(config, "null");
+        assertEquals(FORBIDDEN, response.status());
+        assertEquals("0", response.headers().get(CONTENT_LENGTH));
+        assertTrue(ReferenceCountUtil.release(response));
+    }
+
+    @Test
+    public void shortCircuitWithNullOriginAllowedShouldSucceed() {
+        final CorsConfig config = forOrigin("http://localhost:8080").allowNullOrigin().shortCircuit().build();
+        final HttpResponse response = simpleRequest(config, "null");
+        assertEquals(OK, response.status());
+        assertEquals("null", response.headers().get(ACCESS_CONTROL_ALLOW_ORIGIN));
+        assertTrue(ReferenceCountUtil.release(response));
+    }
+
+    @Test
+    public void shortCircuitWithNullOriginAllowedShouldStillForbidUnlistedOrigin() {
+        final CorsConfig config = forOrigin("http://localhost:8080").allowNullOrigin().shortCircuit().build();
+        final HttpResponse response = simpleRequest(config, "https://evil.com");
+        assertEquals(FORBIDDEN, response.status());
+        assertEquals("0", response.headers().get(CONTENT_LENGTH));
+        assertTrue(ReferenceCountUtil.release(response));
+    }
+
+    @Test
+    public void nullOriginAllowedConfigMustNotShadowLaterMatchingConfig() {
+        String host1 = "http://host1";
+        String host2 = "http://host2";
+        CorsConfig forHost1 = forOrigin(host1).allowNullOrigin().allowedRequestMethods(HttpMethod.GET)
+                .maxAge(3600L).build();
+        CorsConfig forHost2 = forOrigin(host2).allowedRequestMethods(HttpMethod.GET, HttpMethod.POST)
+                .allowCredentials().maxAge(1800L).build();
+
+        List<CorsConfig> rules = Arrays.asList(forHost1, forHost2);
+
+        final HttpResponse host2Response = preflightRequest(rules, host2, "", false);
+        assertEquals(host2, host2Response.headers().get(ACCESS_CONTROL_ALLOW_ORIGIN));
+        assertValues(host2Response, ACCESS_CONTROL_ALLOW_METHODS.toString(), "GET", "POST");
+        assertEquals("true", host2Response.headers().get(ACCESS_CONTROL_ALLOW_CREDENTIALS));
+        assertEquals("1800", host2Response.headers().get(ACCESS_CONTROL_MAX_AGE));
+        assertTrue(ReferenceCountUtil.release(host2Response));
     }
 
     private static HttpResponse simpleRequest(final CorsConfig config, final String origin) {
